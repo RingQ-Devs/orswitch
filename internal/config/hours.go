@@ -42,6 +42,15 @@ type Holiday struct {
 	ToMin     int
 	Exempt    map[string]bool // numbers still open on this holiday
 	Only      map[string]bool // when set, the holiday closes only these numbers
+	// A weekday rule ("the first Monday of September"): Nth is 1-5, or -1
+	// for the last one; 0 = an ordinary date. Start.Month is the month, and
+	// Start.Year the one year it is on unless Recurring.
+	Nth     int
+	Weekday time.Weekday
+	// Listed marks a holiday from a department's own list (RingQ's
+	// q_department_holidays): it closes exactly the numbers in Only, whatever
+	// the domain's exempt and holiday-only lists say.
+	Listed bool
 }
 
 // Date is a calendar day.
@@ -57,6 +66,15 @@ func (d Date) key(withYear bool) int {
 
 // active reports whether the holiday is on at now.
 func (h Holiday) active(now time.Time) bool {
+	if h.Nth != 0 {
+		if !h.onWeekdayRule(now) {
+			return false
+		}
+		if h.FromMin < 0 {
+			return true
+		}
+		return DayHours{Set: true, From: h.FromMin, To: h.ToMin}.within(now.Hour()*60 + now.Minute())
+	}
 	day := Date{now.Year(), int(now.Month()), now.Day()}
 	s, e, t := h.Start.key(!h.Recurring), h.End.key(!h.Recurring), day.key(!h.Recurring)
 	in := false
@@ -72,6 +90,19 @@ func (h Holiday) active(now time.Time) bool {
 		return true
 	}
 	return DayHours{Set: true, From: h.FromMin, To: h.ToMin}.within(now.Hour()*60 + now.Minute())
+}
+
+// onWeekdayRule reports whether now's date is the holiday's Nth Weekday of
+// its month.
+func (h Holiday) onWeekdayRule(now time.Time) bool {
+	if int(now.Month()) != h.Start.Month || now.Weekday() != h.Weekday || (!h.Recurring && now.Year() != h.Start.Year) {
+		return false
+	}
+	if h.Nth == -1 {
+		// The last one: a week later is already next month.
+		return now.AddDate(0, 0, 7).Month() != now.Month()
+	}
+	return (now.Day()-1)/7+1 == h.Nth
 }
 
 // OfficeHours is a domain's schedule.
@@ -108,7 +139,14 @@ func (oh *OfficeHours) Check(now time.Time, dest string) *Closure {
 		return nil
 	}
 	for _, h := range oh.Holidays {
-		if !h.active(now) || oh.Exempt[dest] || h.Exempt[dest] || !applies(oh.HolidayOnly, dest) || !applies(h.Only, dest) {
+		if !h.active(now) {
+			continue
+		}
+		if h.Listed {
+			if !h.Only[dest] {
+				continue
+			}
+		} else if oh.Exempt[dest] || h.Exempt[dest] || !applies(oh.HolidayOnly, dest) || !applies(h.Only, dest) {
 			continue
 		}
 		return &Closure{Why: "holiday", Name: h.Name, Action: oh.HolidayAction, Greeting: firstNonEmptyStr(h.Greeting, oh.HolidaySound)}

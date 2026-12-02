@@ -178,6 +178,9 @@ func (s *Store) loadDomainRules(ctx context.Context, cfg *config.Config, domains
 			}
 		}
 	}
+	if err := s.loadDepartmentHolidays(ctx, dom, hours, warn); err != nil {
+		return err
+	}
 	out := func(d *config.Domain) *config.OutboundRules {
 		if d.Outbound == nil {
 			d.Outbound = &config.OutboundRules{Blocked: map[string]bool{}, PINTrusted: map[string]bool{}, PINs: map[string]string{}}
