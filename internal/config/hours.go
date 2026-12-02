@@ -119,6 +119,59 @@ type OfficeHours struct {
 	// special_extensions), office hours, breaks or holidays apply only to
 	// calls to these numbers.
 	WorkOnly, BreakOnly, HolidayOnly map[string]bool
+	// Dept holds the office hours of the extensions that follow a
+	// department's own hours (RingQ's Accounts > Departments). For them it
+	// takes the place of Work and Break above.
+	Dept map[string]*DeptHours
+}
+
+// DeptHours is a department's week, checked in its own time zone, with an
+// optional Force In / Force Out window.
+type DeptHours struct {
+	Work  [7]DayHours // [0] is Sunday; as OfficeHours.Work
+	Break [7]DayHours
+	// "app:data" for closed and break calls; "" = play the closed or break
+	// message and hang up.
+	ClosedAction, BreakAction string
+	Loc                       *time.Location // nil: the domain's time
+	// Force is "in" (open) or "out" (closed) from ForceFrom until ForceUntil.
+	Force                 string
+	ForceFrom, ForceUntil time.Time
+}
+
+// Sounds played to a caller of a closed department with no destination set.
+const (
+	DeptClosedSound = "misc/sorry_non-office_hour.wav"
+	DeptBreakSound  = "misc/sorry_break-time.wav"
+)
+
+func (d *DeptHours) closure(why, action, sound string) *Closure {
+	if action == "" {
+		return &Closure{Why: why, Greeting: sound, Action: "hangup:NORMAL_CLEARING"}
+	}
+	return &Closure{Why: why, Action: action}
+}
+
+// Check returns why a call is closed at now, or nil when it goes through.
+func (d *DeptHours) Check(now time.Time) *Closure {
+	if d.Force != "" && !now.Before(d.ForceFrom) && now.Before(d.ForceUntil) {
+		if d.Force == "in" {
+			return nil
+		}
+		return d.closure("closed", d.ClosedAction, DeptClosedSound)
+	}
+	if d.Loc != nil {
+		now = now.In(d.Loc)
+	}
+	wd, m := int(now.Weekday()), now.Hour()*60+now.Minute()
+	w := d.Work[wd]
+	if w.Set && !w.within(m) {
+		return d.closure("closed", d.ClosedAction, DeptClosedSound)
+	}
+	if b := d.Break[wd]; b.Set && b.within(m) {
+		return d.closure("break", d.BreakAction, DeptBreakSound)
+	}
+	return nil
 }
 
 // applies reports whether a schedule limited to only covers dest.
@@ -150,6 +203,9 @@ func (oh *OfficeHours) Check(now time.Time, dest string) *Closure {
 			continue
 		}
 		return &Closure{Why: "holiday", Name: h.Name, Action: oh.HolidayAction, Greeting: firstNonEmptyStr(h.Greeting, oh.HolidaySound)}
+	}
+	if d := oh.Dept[dest]; d != nil {
+		return d.Check(now)
 	}
 	wd, m := int(now.Weekday()), now.Hour()*60+now.Minute()
 	if b := oh.Break[wd]; oh.BreakAction != "" && b.Set && b.within(m) && applies(oh.BreakOnly, dest) {

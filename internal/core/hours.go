@@ -75,12 +75,13 @@ func (c *Core) officeHours(ch *Channel, context, dest string) []dialplan.Action 
 	ch.log.Info("company closed: office hours action", "why", cl.Why, "holiday", cl.Name, "destination", dest, "action", cl.Action)
 	ch.flow("closed", label)
 	var acts []dialplan.Action
-	if cl.Why == "holiday" {
+	if cl.Why == "holiday" || cl.Greeting != "" {
+		// A holiday, or a closed department with no destination: say so, then act.
 		sound := ""
 		if cl.Greeting != "" {
 			sound = c.resolveSound(ch, cl.Greeting)
 		}
-		if sound == "" {
+		if sound == "" && cl.Why == "holiday" {
 			sound = c.prompt(ch, "holiday-closed")
 		}
 		acts = append(acts, dialplan.Action{App: "answer"}, dialplan.Action{App: "sleep", Data: "500"})
