@@ -12,7 +12,7 @@ func TestHoursFollowers(t *testing.T) {
 	departments := map[string]bool{"d1": true, "d2": true, "d3": true}
 	members := []DeptMember{
 		{"d1", "1001", true}, {"d1", "1002", false}, {"d2", "1002", true}, {"d2", "1003", true},
-		{"d3", "1004", true}, {"d3", "1005", true}, {"d3", "1006", true},
+		{"d3", "1004", true}, {"d3", "1005", true}, {"d3", "1006", true}, {"d1", "1005", false},
 	}
 	dept := map[string]string{"d1": "custom", "d2": "department:d1"}
 	user := map[string]string{"1003": "global", "1005": "department:d1", "1006": "custom"}
@@ -25,6 +25,11 @@ func TestHoursFollowers(t *testing.T) {
 		if got[ext] != d {
 			t.Errorf("%s follows %q, want %q", ext, got[ext], d)
 		}
+	}
+	// A chosen department counts only while the extension is in it.
+	user["1004"] = "department:d1"
+	if _, follows := HoursFollowers(departments, members, dept, user)["1004"]; follows {
+		t.Error("1004 follows a department it is not in")
 	}
 	if HoursSource("d2", dept) != "d1" || HoursSource("d3", dept) != "" {
 		t.Errorf("sources: d2 %q, d3 %q", HoursSource("d2", dept), HoursSource("d3", dept))
@@ -98,7 +103,21 @@ func TestDepartmentHours(t *testing.T) {
 	if cl := oh.Check(at("2026-12-12 12:00"), "1001"); cl == nil {
 		t.Error("after the Force In ended the week applies again")
 	}
-	for _, bad := range []string{"", "in:5", "maybe:1:2", "in:9:3"} {
+	// A force that stays until someone changes it (its end is stored as 0).
+	mode, from, until, ok = ParseHoursOverride("out:" + itoa(at("2026-12-07 10:00").Unix()) + ":0")
+	if !ok || mode != "out" {
+		t.Fatal("staying override not read")
+	}
+	dh.Force, dh.ForceFrom, dh.ForceUntil = mode, from, until
+	if cl := oh.Check(at("2027-06-01 11:00"), "1001"); cl == nil || cl.Why != "closed" {
+		t.Errorf("staying Force Out half a year later: got %+v", cl)
+	}
+	dh.Force = "in"
+	if cl := oh.Check(at("2027-06-05 23:00"), "1001"); cl != nil {
+		t.Errorf("staying Force In: closed (%s)", cl.Why)
+	}
+	dh.Force = ""
+	for _, bad := range []string{"", "in:5", "maybe:1:2", "in:9:3", "in:0:0"} {
 		if _, _, _, ok := ParseHoursOverride(bad); ok {
 			t.Errorf("override %q accepted", bad)
 		}
