@@ -42,6 +42,15 @@ type Holiday struct {
 	ToMin     int
 	Exempt    map[string]bool // numbers still open on this holiday
 	Only      map[string]bool // when set, the holiday closes only these numbers
+	// A weekday rule ("the first Monday of September"): Nth is 1-5, or -1
+	// for the last one; 0 = an ordinary date. Start.Month is the month, and
+	// Start.Year the one year it is on unless Recurring.
+	Nth     int
+	Weekday time.Weekday
+	// Listed marks a holiday from a department's own list (RingQ's
+	// q_department_holidays): it closes exactly the numbers in Only, whatever
+	// the domain's exempt and holiday-only lists say.
+	Listed bool
 }
 
 // Date is a calendar day.
@@ -57,6 +66,15 @@ func (d Date) key(withYear bool) int {
 
 // active reports whether the holiday is on at now.
 func (h Holiday) active(now time.Time) bool {
+	if h.Nth != 0 {
+		if !h.onWeekdayRule(now) {
+			return false
+		}
+		if h.FromMin < 0 {
+			return true
+		}
+		return DayHours{Set: true, From: h.FromMin, To: h.ToMin}.within(now.Hour()*60 + now.Minute())
+	}
 	day := Date{now.Year(), int(now.Month()), now.Day()}
 	s, e, t := h.Start.key(!h.Recurring), h.End.key(!h.Recurring), day.key(!h.Recurring)
 	in := false
@@ -74,6 +92,19 @@ func (h Holiday) active(now time.Time) bool {
 	return DayHours{Set: true, From: h.FromMin, To: h.ToMin}.within(now.Hour()*60 + now.Minute())
 }
 
+// onWeekdayRule reports whether now's date is the holiday's Nth Weekday of
+// its month.
+func (h Holiday) onWeekdayRule(now time.Time) bool {
+	if int(now.Month()) != h.Start.Month || now.Weekday() != h.Weekday || (!h.Recurring && now.Year() != h.Start.Year) {
+		return false
+	}
+	if h.Nth == -1 {
+		// The last one: a week later is already next month.
+		return now.AddDate(0, 0, 7).Month() != now.Month()
+	}
+	return (now.Day()-1)/7+1 == h.Nth
+}
+
 // OfficeHours is a domain's schedule.
 type OfficeHours struct {
 	Work          [7]DayHours // [0] is Sunday
@@ -88,6 +119,59 @@ type OfficeHours struct {
 	// special_extensions), office hours, breaks or holidays apply only to
 	// calls to these numbers.
 	WorkOnly, BreakOnly, HolidayOnly map[string]bool
+	// Dept holds the office hours of the extensions that follow a
+	// department's own hours (RingQ's Accounts > Departments). For them it
+	// takes the place of Work and Break above.
+	Dept map[string]*DeptHours
+}
+
+// DeptHours is a department's week, checked in its own time zone, with an
+// optional Force In / Force Out window.
+type DeptHours struct {
+	Work  [7]DayHours // [0] is Sunday; as OfficeHours.Work
+	Break [7]DayHours
+	// "app:data" for closed and break calls; "" = play the closed or break
+	// message and hang up.
+	ClosedAction, BreakAction string
+	Loc                       *time.Location // nil: the domain's time
+	// Force is "in" (open) or "out" (closed) from ForceFrom until ForceUntil.
+	Force                 string
+	ForceFrom, ForceUntil time.Time
+}
+
+// Sounds played to a caller of a closed department with no destination set.
+const (
+	DeptClosedSound = "misc/sorry_non-office_hour.wav"
+	DeptBreakSound  = "misc/sorry_break-time.wav"
+)
+
+func (d *DeptHours) closure(why, action, sound string) *Closure {
+	if action == "" {
+		return &Closure{Why: why, Greeting: sound, Action: "hangup:NORMAL_CLEARING"}
+	}
+	return &Closure{Why: why, Action: action}
+}
+
+// Check returns why a call is closed at now, or nil when it goes through.
+func (d *DeptHours) Check(now time.Time) *Closure {
+	if d.Force != "" && !now.Before(d.ForceFrom) && now.Before(d.ForceUntil) {
+		if d.Force == "in" {
+			return nil
+		}
+		return d.closure("closed", d.ClosedAction, DeptClosedSound)
+	}
+	if d.Loc != nil {
+		now = now.In(d.Loc)
+	}
+	wd, m := int(now.Weekday()), now.Hour()*60+now.Minute()
+	w := d.Work[wd]
+	if w.Set && !w.within(m) {
+		return d.closure("closed", d.ClosedAction, DeptClosedSound)
+	}
+	if b := d.Break[wd]; b.Set && b.within(m) {
+		return d.closure("break", d.BreakAction, DeptBreakSound)
+	}
+	return nil
 }
 
 // applies reports whether a schedule limited to only covers dest.
@@ -108,10 +192,20 @@ func (oh *OfficeHours) Check(now time.Time, dest string) *Closure {
 		return nil
 	}
 	for _, h := range oh.Holidays {
-		if !h.active(now) || oh.Exempt[dest] || h.Exempt[dest] || !applies(oh.HolidayOnly, dest) || !applies(h.Only, dest) {
+		if !h.active(now) {
+			continue
+		}
+		if h.Listed {
+			if !h.Only[dest] {
+				continue
+			}
+		} else if oh.Exempt[dest] || h.Exempt[dest] || !applies(oh.HolidayOnly, dest) || !applies(h.Only, dest) {
 			continue
 		}
 		return &Closure{Why: "holiday", Name: h.Name, Action: oh.HolidayAction, Greeting: firstNonEmptyStr(h.Greeting, oh.HolidaySound)}
+	}
+	if d := oh.Dept[dest]; d != nil {
+		return d.Check(now)
 	}
 	wd, m := int(now.Weekday()), now.Hour()*60+now.Minute()
 	if b := oh.Break[wd]; oh.BreakAction != "" && b.Set && b.within(m) && applies(oh.BreakOnly, dest) {
