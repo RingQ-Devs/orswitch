@@ -38,11 +38,13 @@ func HoursSource(department string, officeHours map[string]string) string {
 func HoursFollowers(departments map[string]bool, members []DeptMember, deptSetting, userSetting map[string]string) map[string]string {
 	primary := map[string]string{}
 	seen := map[string]bool{}
+	in := map[string]bool{} // "<extension>|<department>"
 	for _, m := range members {
 		if !departments[m.Department] {
 			continue
 		}
 		seen[m.Extension] = true
+		in[m.Extension+"|"+m.Department] = true
 		if m.Primary {
 			primary[m.Extension] = m.Department
 		}
@@ -57,7 +59,8 @@ func HoursFollowers(departments map[string]bool, members []DeptMember, deptSetti
 			continue
 		}
 		department := primary[ext]
-		if id := strings.TrimPrefix(own, "department:"); id != own && departments[id] {
+		// A chosen department counts only while the extension is still in it.
+		if id := strings.TrimPrefix(own, "department:"); id != own && departments[id] && in[ext+"|"+id] {
 			department = id
 		}
 		if department != "" && HoursSource(department, deptSetting) != "" {
@@ -107,7 +110,12 @@ func ParseDepartmentWeek(raw string) (work, brk [7]config.DayHours, closedTo, br
 	return work, brk, strings.TrimSpace(week.ClosedTo), strings.TrimSpace(week.BreakTo), true
 }
 
+// forceStays is the end of a Force In / Force Out that holds until someone
+// changes it (RingQ stores its end as 0).
+var forceStays = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+
 // ParseHoursOverride reads "in:<from>:<until>" / "out:..." (epoch seconds).
+// Until 0 = it stays until someone changes it.
 func ParseHoursOverride(v string) (mode string, from, until time.Time, ok bool) {
 	f := strings.Split(strings.TrimSpace(v), ":")
 	if len(f) != 3 || (f[0] != "in" && f[0] != "out") {
@@ -115,6 +123,9 @@ func ParseHoursOverride(v string) (mode string, from, until time.Time, ok bool) 
 	}
 	a, err1 := strconv.ParseInt(f[1], 10, 64)
 	b, err2 := strconv.ParseInt(f[2], 10, 64)
+	if err1 == nil && err2 == nil && a > 0 && b == 0 {
+		return f[0], time.Unix(a, 0), forceStays, true
+	}
 	if err1 != nil || err2 != nil || a >= b {
 		return "", from, until, false
 	}
