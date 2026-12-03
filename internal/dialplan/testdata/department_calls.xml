@@ -1,0 +1,28 @@
+<!-- Written by ringq_core app/library/DepartmentCalls.php (tests/departments/calls_test.php data): Sales may not call
+     Finance or Management; a barred call to 1010 goes to 1011; 1010 has Boss/Secretary with secretary 1011. -->
+<extension name="deptcall-1" continue="false" uuid="00000000-0000-4000-8000-000000000001">
+    <condition field="${deptcall_sent}" expression="^$"/>
+    <condition field="${effective_caller_id_number}" expression="^(1001|1002)$"/>
+    <condition field="destination_number" expression="^(1003|1004|1011)$">
+        <action application="answer"/>
+        <action application="sleep" data="500"/>
+        <action application="playback" data="ivr/ivr-call_cannot_be_completed_as_dialed.wav"/>
+        <action application="hangup" data="CALL_REJECTED"/>
+    </condition>
+</extension>
+<extension name="deptcall-2" continue="false" uuid="00000000-0000-4000-8000-000000000002">
+    <condition field="${deptcall_sent}" expression="^$"/>
+    <condition field="${effective_caller_id_number}" expression="^(1001|1002)$"/>
+    <condition field="destination_number" expression="^(1010)$">
+        <action application="set" data="deptcall_sent=true" inline="true"/>
+        <action application="transfer" data="1011 XML acme.example"/>
+    </condition>
+</extension>
+<extension name="bosssec-1010" continue="true" uuid="00000000-0000-4000-8000-000000000003">
+    <condition field="destination_number" expression="^1010$"/>
+    <condition field="${bosssec_screened}" expression="^$"/>
+    <condition field="${effective_caller_id_number}:${caller_id_number}" expression="^(?:1003|1010|1011):|^:\+?(?:999)$|^:\+?\d*(?:6591234567)$">
+        <anti-action application="set" data="bosssec_screened=1010" inline="true"/>
+        <anti-action application="transfer" data="1011 XML acme.example"/>
+    </condition>
+</extension>
